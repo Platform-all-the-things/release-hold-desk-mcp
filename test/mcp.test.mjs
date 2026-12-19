@@ -33,3 +33,8 @@ test("notifications get no response; unknown methods error", async () => {
   assert.equal(await handleRpc({ jsonrpc: "2.0", method: "notifications/initialized" }, erp), null);
   assert.equal((await rpc("nope")).error.code, -32601);
 });
+test("list_open_holds accepts the pricing stage and rejects unknown stages", async () => {
+  await rpc("tools/call", { name: "list_open_holds", arguments: { stage: "pricing" } });
+  assert.deepEqual(calls.at(-1), ["GET", "/v1/holds?status=open&stage=pricing"]);
+  assert.equal((await rpc("tools/call", { name: "list_open_holds", arguments: { stage: "x" } })).result.isError, true);
+});
