@@ -31,3 +31,7 @@ Images are built for `linux/amd64` and `linux/arm64`. The chart ships with a pla
 ## Checks
 
 CI runs unit tests, a native amd64 and arm64 image build with a smoke run, the governance Helm render matrix (lint, kubeconform, policy) for every cloud adapter and environment, guard checks, and the org forbidden-terms, secret and licence scans.
+
+## Telemetry
+
+Follows `docs/telemetry-contract.md` in foundation-observability. Resource attributes (`service.name`, `service.version`, `deployment.environment.name`, `org.profile`, `org.owner`, `org.repo`) come from `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES`, which the `platform-service` chart sets. Spans go as OTLP/HTTP JSON to `OTEL_EXPORTER_OTLP_ENDPOINT`; with none set nothing is exported. The caller's `traceparent` header is honoured, so a request is one trace across backend, tool server and ERP. Each request is a server span (`http.route` is a low-cardinality template, for the MCP server `mcp.method.name` and `gen_ai.tool.name` are set on `tools/call`).
