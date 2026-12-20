@@ -4,7 +4,7 @@ const id = (description) => ({ type: "string", description, pattern: "^[A-Za-z0-
 
 export const tools = [
   { name: "list_open_holds", description: "List open order holds, optionally for one stage.",
-    inputSchema: { type: "object", properties: { stage: { type: "string", enum: ["credit"] } }, additionalProperties: false },
+    inputSchema: { type: "object", properties: { stage: { type: "string", enum: ["credit", "pricing"] } }, additionalProperties: false },
     run: (a, erp) => erp.get(`/v1/holds?status=open${a.stage ? `&stage=${encodeURIComponent(a.stage)}` : ""}`) },
   { name: "get_hold", description: "Get one hold with its notes.",
     inputSchema: { type: "object", required: ["holdId"], properties: { holdId: id("Hold id, e.g. H-2001") }, additionalProperties: false },
