@@ -1,0 +1,13 @@
+{
+  "name": "release-hold-desk-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MCP tool server exposing the mock ERP to the Hold Desk agent. Read tools plus add_hold_note. It has no release tool by design.",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test --test-force-exit \"test/*.test.mjs\""
+  },
+  "license": "Apache-2.0"
+}
