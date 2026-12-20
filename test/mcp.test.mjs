@@ -2,6 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { handleRpc } from "../src/mcp.mjs";
 import { tools } from "../src/tools.mjs";
+import { createServer } from "../src/server.mjs";
+import { createTelemetry } from "../src/telemetry.mjs";
+import { erpClient } from "../src/erp.mjs";
 
 const calls = [];
 const erp = { get: async (p) => { calls.push(["GET", p]); return { ok: p }; }, post: async (p, b) => { calls.push(["POST", p, b]); return { ok: true }; } };
@@ -37,4 +40,25 @@ test("list_open_holds accepts the pricing stage and rejects unknown stages", asy
   await rpc("tools/call", { name: "list_open_holds", arguments: { stage: "pricing" } });
   assert.deepEqual(calls.at(-1), ["GET", "/v1/holds?status=open&stage=pricing"]);
   assert.equal((await rpc("tools/call", { name: "list_open_holds", arguments: { stage: "x" } })).result.isError, true);
+});
+test("tools/call emits a server span with mcp.method.name and gen_ai.tool.name, and the ERP call carries traceparent", async () => {
+  const posts = []; const erpHeaders = [];
+  const telemetry = createTelemetry({ env: { OTEL_EXPORTER_OTLP_ENDPOINT: "http://c:4318", OTEL_SERVICE_NAME: "hold-desk-mcp", OTEL_RESOURCE_ATTRIBUTES: "org.repo=release-hold-desk-mcp" },
+    fetchImpl: async (u, i) => { posts.push(JSON.parse(i.body)); return { ok: true }; } });
+  const erpFetch = async (url, init) => { erpHeaders.push(init.headers); return { ok: true, json: async () => ({ id: "C-1" }) }; };
+  const server = createServer(erpClient("http://erp", erpFetch, telemetry.traceHeaders), telemetry);
+  await new Promise((r) => server.listen(0, r));
+  try {
+    const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+    await fetch(`http://127.0.0.1:${server.address().port}/mcp`, { method: "POST", headers: { traceparent: `00-${traceId}-00f067aa0ba902b7-01` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_customer_credit", arguments: { customerId: "C-1" } } }) });
+    await telemetry.flush();
+    const span = posts[0].resourceSpans[0].scopeSpans[0].spans[0];
+    assert.equal(span.name, "mcp tools/call get_customer_credit");
+    assert.equal(span.traceId, traceId);
+    const attr = (k) => span.attributes.find((a) => a.key === k).value.stringValue;
+    assert.equal(attr("mcp.method.name"), "tools/call");
+    assert.equal(attr("gen_ai.tool.name"), "get_customer_credit");
+    assert.match(erpHeaders[0].traceparent, new RegExp(`^00-${traceId}-${span.spanId}-01$`));
+  } finally { server.close(); }
 });
