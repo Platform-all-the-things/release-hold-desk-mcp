@@ -18,7 +18,10 @@ export function createServer(erp, telemetry = createTelemetry({ env: {} })) {
         parent: parseTraceparent(req.headers.traceparent),
         attributes: { "mcp.method.name": msg.method, "gen_ai.tool.name": tool },
       }, async (span) => {
-        const r = await handleRpc(msg, erp);
+        const ctx = { role: req.headers["x-user-role"], agent: req.headers["x-agent-name"] };
+        const r = await handleRpc(msg, erp, ctx, (e) => {
+          if (e.dropped.length || e.unclassified.length) console.log(JSON.stringify({ msg: "mcp field filter", tool: e.tool, role: e.role || null, agent: e.agent || null, dropped: [...new Set(e.dropped)], unclassified: [...new Set(e.unclassified)] }));
+        });
         if (r?.error || r?.result?.isError) span.setError(r.error?.message || r.result.content?.[0]?.text || "tool error");
         return r;
       });

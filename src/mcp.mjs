@@ -1,10 +1,13 @@
 import { tools, validate } from "./tools.mjs";
+import { loadPolicy, filter } from "./classify.mjs";
+
+const policy = loadPolicy();
 
 const PROTOCOL = "2025-06-18";
 const rpcError = (id, code, message) => ({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
 
 // Stateless MCP over HTTP: one JSON-RPC message per POST. Returns a response object, or null for notifications.
-export async function handleRpc(msg, erp) {
+export async function handleRpc(msg, erp, ctx = {}, onFilter = () => {}) {
   if (!msg || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") return rpcError(msg?.id, -32600, "invalid request");
   const { id, method, params = {} } = msg;
   if (id === undefined) return null; // notification
@@ -22,7 +25,13 @@ export async function handleRpc(msg, erp) {
       const bad = validate(tool, args);
       if (bad) return { jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: bad }] } };
       try {
-        const out = await tool.run(args, erp);
+        const raw = await tool.run(args, erp);
+        // List results keep their wrapper; each item is filtered as the tool's resource.
+        const f = raw && Array.isArray(raw.items)
+          ? (() => { const r = filter(policy, tool.resource, raw.items, ctx); return { value: { ...raw, items: r.value }, report: r.report }; })()
+          : filter(policy, tool.resource, raw, ctx);
+        onFilter({ tool: tool.name, ...ctx, dropped: f.report.dropped, unclassified: f.report.unclassified });
+        const out = f.value;
         return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(out) }], structuredContent: out } };
       } catch (e) {
         return { jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: e.message }] } };
