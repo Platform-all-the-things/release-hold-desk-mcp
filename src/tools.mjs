@@ -3,22 +3,22 @@
 const id = (description) => ({ type: "string", description, pattern: "^[A-Za-z0-9-]{1,32}$" });
 
 export const tools = [
-  { name: "list_open_holds", description: "List open order holds, optionally for one stage.",
+  { name: "list_open_holds", resource: "hold", description: "List open order holds, optionally for one stage.",
     inputSchema: { type: "object", properties: { stage: { type: "string", enum: ["credit", "pricing"] } }, additionalProperties: false },
     run: (a, erp) => erp.get(`/v1/holds?status=open${a.stage ? `&stage=${encodeURIComponent(a.stage)}` : ""}`) },
-  { name: "get_hold", description: "Get one hold with its notes.",
+  { name: "get_hold", resource: "hold", description: "Get one hold with its notes.",
     inputSchema: { type: "object", required: ["holdId"], properties: { holdId: id("Hold id, e.g. H-2001") }, additionalProperties: false },
     run: (a, erp) => erp.get(`/v1/holds/${a.holdId}`) },
-  { name: "get_customer_credit", description: "Credit limit, open exposure, risk tier and overdue totals for a customer.",
+  { name: "get_customer_credit", resource: "customer", description: "Credit limit, open exposure, risk tier and overdue totals for a customer.",
     inputSchema: { type: "object", required: ["customerId"], properties: { customerId: id("Customer id, e.g. C-1001") }, additionalProperties: false },
     run: (a, erp) => erp.get(`/v1/customers/${a.customerId}`) },
-  { name: "list_customer_invoices", description: "Invoices for a customer.",
+  { name: "list_customer_invoices", resource: "invoice", description: "Invoices for a customer.",
     inputSchema: { type: "object", required: ["customerId"], properties: { customerId: id("Customer id") }, additionalProperties: false },
     run: (a, erp) => erp.get(`/v1/customers/${a.customerId}/invoices`) },
-  { name: "get_order", description: "Get a sales order.",
+  { name: "get_order", resource: "order", description: "Get a sales order.",
     inputSchema: { type: "object", required: ["orderId"], properties: { orderId: id("Order id, e.g. SO-5001") }, additionalProperties: false },
     run: (a, erp) => erp.get(`/v1/orders/${a.orderId}`) },
-  { name: "add_hold_note", description: "Add a note to a hold (for example the agent's recommendation). Does not change the hold's status.",
+  { name: "add_hold_note", resource: "note", description: "Add a note to a hold (for example the agent's recommendation). Does not change the hold's status.",
     inputSchema: { type: "object", required: ["holdId", "text"], properties: { holdId: id("Hold id"), text: { type: "string", maxLength: 2000 } }, additionalProperties: false },
     run: (a, erp) => erp.post(`/v1/holds/${a.holdId}/notes`, { author: "hold-desk-agent", text: a.text }) },
 ];
