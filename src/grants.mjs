@@ -369,7 +369,7 @@ export function createGrantEnforcer({ registryDir, grantsFile } = {}) {
     return files.map((f) => {
       try {
         const st = statSync(f);
-        return `${f}:${st.mtimeMs}:${st.ctimeMs}:${st.size}`;
+        return `${f}:${st.ino}:${st.mtimeMs}:${st.ctimeMs}:${st.size}`;
       } catch {
         return `${f}:missing`;
       }
@@ -413,6 +413,36 @@ export function createGrantEnforcer({ registryDir, grantsFile } = {}) {
       }
       if (!sk.tools.includes(toolName)) {
         return { allowed: false, reason: "tool_not_granted", detail: agent, source };
+      }
+      if (policy.agents.size > 0) {
+        const owners = [];
+        for (const [agName, ag] of policy.agents.entries()) {
+          if (ag.skills.includes(agent)) owners.push({ name: agName, ag });
+        }
+        if (owners.length === 0) {
+          return { allowed: false, reason: "no_owning_agent", detail: agent, source };
+        }
+        const enabledOwners = owners.filter(({ ag }) =>
+          ag.enabled !== false &&
+          !(ag.stage && policy.stages.has(ag.stage) && policy.stages.get(ag.stage).enabled === false)
+        );
+        if (enabledOwners.length === 0) {
+          return {
+            allowed: false,
+            reason: "agent_disabled",
+            detail: owners.map((o) => o.name).sort().join(","),
+            source,
+          };
+        }
+        const grantingOwners = enabledOwners.filter(({ ag }) => ag.toolGrants.includes(toolName));
+        if (grantingOwners.length === 0) {
+          return {
+            allowed: false,
+            reason: "tool_not_granted_to_agent",
+            detail: enabledOwners.map((o) => o.name).sort().join(","),
+            source,
+          };
+        }
       }
       return { allowed: true, source };
     }

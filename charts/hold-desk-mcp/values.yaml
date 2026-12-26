@@ -74,5 +74,8 @@ probes:
 extraVolumes: []
 extraVolumeMounts: []
 
+grantsConfigMap: hold-desk-mcp-grants
+grantsPolicy: ""
+
 test:
   path: /healthz

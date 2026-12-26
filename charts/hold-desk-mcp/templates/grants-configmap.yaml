@@ -1,0 +1,12 @@
+{{- if .Values.grantsPolicy }}
+# Tool grant policy for the MCP server (grants.json), mounted at /grants.
+# The content comes from release-platform-registry through the deploy repo's sync script.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.grantsConfigMap | default "hold-desk-mcp-grants" }}
+  labels:
+    {{- include "platform-service.labels" . | nindent 4 }}
+data:
+  grants.json: {{ .Values.grantsPolicy | toJson }}
+{{- end }}

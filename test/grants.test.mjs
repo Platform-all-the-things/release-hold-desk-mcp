@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createGrantEnforcer } from "../src/grants.mjs";
@@ -59,8 +59,7 @@ function makeTempRegistry(t) {
     "kind: Agent",
     "name: hold-desk-agent",
     "version: 0.1.0",
-    "owner: {team: order-to-cash, contact: otc-owners}",
-    "stage: credit",
+    "owner: {team: platform-foundation, contact: \"@Platform-all-the-things/platform-foundation\"}",
     "enabled: true",
     "modelRoute: default",
     "skills:",
@@ -325,4 +324,277 @@ test("end-to-end HTTP server records denial span attributes and never calls ERP"
   assert.equal(attr("gen_ai.tool.name"), "get_customer_credit");
   assert.equal(attr("gen_ai.agent.name"), "hold-desk-pricing");
   assert.equal(attr("org.correlation_id"), "corr-grant-deny-1");
+});
+
+test("real backend headers (x-agent-name: hold-desk-<stage>) enforce agent.yaml enabled and toolGrants", async (t) => {
+  const dir = makeTempRegistry(t);
+  // Mirror real Task A agents/hold-desk-agent/agent.yaml (omits list_open_holds).
+  const agentPath = path.join(dir, "agents", "hold-desk-agent", "agent.yaml");
+  writeFileSync(agentPath, [
+    "kind: Agent",
+    "name: hold-desk-agent",
+    "version: 0.1.0",
+    "enabled: true",
+    "modelRoute: default",
+    "skills:",
+    "  - { name: hold-desk-credit, version: \"0.x\" }",
+    "  - { name: hold-desk-pricing, version: \"0.x\" }",
+    "toolGrants:",
+    "  - get_hold",
+    "  - get_customer_credit",
+    "  - get_order",
+    "  - list_customer_invoices",
+    "  - add_hold_note",
+    "",
+  ].join("\n"));
+  // Add list_open_holds to credit skill to prove agent toolGrants still narrows it.
+  writeFileSync(path.join(dir, "skills", "credit", "skill.yaml"), [
+    "kind: Skill",
+    "metadata:",
+    "  name: hold-desk-credit",
+    "spec:",
+    "  stage: credit",
+    "  tools: [list_open_holds, get_hold, get_customer_credit, get_order, add_hold_note]",
+    "",
+  ].join("\n"));
+
+  const grants = createGrantEnforcer({ registryDir: dir });
+  let erpCalls = 0;
+  const erp = erpClient("http://erp", async () => { erpCalls++; return { ok: true, json: async () => ({ id: "H-2001" }) }; });
+  const server = createServer(erp, createTelemetry({ env: {} }), grants);
+  await new Promise((r) => server.listen(0, r));
+  t.after(() => server.close());
+
+  const backendCall = async (stage, tool, args) => {
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-user-role": "approver",
+        "x-agent-name": `hold-desk-${stage}`,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: args } }),
+    });
+    return res.json();
+  };
+
+  // Baseline: granted in both skill and agent works; list_open_holds (skill only) is denied by agent toolGrants.
+  assert.equal((await backendCall("credit", "get_customer_credit", { customerId: "C-1001" })).error, undefined);
+  assert.equal((await backendCall("pricing", "get_order", { orderId: "SO-5006" })).error, undefined);
+  const narrowedAtStart = await backendCall("credit", "list_open_holds", { stage: "credit" });
+  assert.equal(narrowedAtStart.error.code, -32003);
+  assert.equal(narrowedAtStart.error.data.reason, "tool_not_granted_to_agent");
+  assert.equal(erpCalls, 2);
+
+  // Flip enabled: false on hold-desk-agent -> BOTH credit and pricing backend headers are denied.
+  writeFileSync(agentPath, [
+    "kind: Agent",
+    "name: hold-desk-agent",
+    "enabled: false",
+    "skills:",
+    "  - { name: hold-desk-credit, version: \"0.x\" }",
+    "  - { name: hold-desk-pricing, version: \"0.x\" }",
+    "toolGrants: [get_hold, get_customer_credit, get_order, list_customer_invoices, add_hold_note]",
+    "",
+  ].join("\n"));
+  const creditOff = await backendCall("credit", "get_hold", { holdId: "H-2001" });
+  assert.equal(creditOff.error.code, -32003);
+  assert.equal(creditOff.error.data.reason, "agent_disabled");
+  assert.equal(creditOff.error.data.detail, "hold-desk-agent");
+  const pricingOff = await backendCall("pricing", "get_order", { orderId: "SO-5006" });
+  assert.equal(pricingOff.error.code, -32003);
+  assert.equal(pricingOff.error.data.reason, "agent_disabled");
+  assert.equal(erpCalls, 2, "disabled agent must not reach ERP via backend headers");
+
+  // Re-enable agent, narrow toolGrants to remove get_customer_credit -> only that call is denied.
+  writeFileSync(agentPath, [
+    "kind: Agent",
+    "name: hold-desk-agent",
+    "enabled: true",
+    "skills:",
+    "  - { name: hold-desk-credit, version: \"0.x\" }",
+    "  - { name: hold-desk-pricing, version: \"0.x\" }",
+    "toolGrants: [get_hold, get_order, add_hold_note]",
+    "",
+  ].join("\n"));
+  const creditNarrowed = await backendCall("credit", "get_customer_credit", { customerId: "C-1001" });
+  assert.equal(creditNarrowed.error.code, -32003);
+  assert.equal(creditNarrowed.error.data.reason, "tool_not_granted_to_agent");
+  assert.equal((await backendCall("credit", "get_hold", { holdId: "H-2001" })).error, undefined);
+  assert.equal((await backendCall("pricing", "get_order", { orderId: "SO-5006" })).error, undefined);
+  assert.equal(erpCalls, 4);
+
+  // Skill not owned by any declared agent fails closed when agents/ is present.
+  writeFileSync(agentPath, [
+    "kind: Agent",
+    "name: hold-desk-agent",
+    "enabled: true",
+    "skills:",
+    "  - { name: hold-desk-pricing, version: \"0.x\" }",
+    "toolGrants: [get_hold, get_order, add_hold_note]",
+    "",
+  ].join("\n"));
+  const unowned = await backendCall("credit", "get_hold", { holdId: "H-2001" });
+  assert.equal(unowned.error.code, -32003);
+  assert.equal(unowned.error.data.reason, "no_owning_agent");
+  assert.equal(erpCalls, 4);
+});
+
+test("GRANTS_FILE enforces agent disable and narrowing on real backend headers", async (t) => {
+  const dir = makeTempRegistry(t);
+  const file = path.join(dir, "grants.json");
+  const writePolicy = (agentEnabled, toolGrants) => writeFileSync(file, JSON.stringify({
+    stages: { credit: { enabled: true }, pricing: { enabled: true } },
+    skills: {
+      "hold-desk-credit": { stage: "credit", tools: ["get_hold", "get_customer_credit", "get_order"] },
+      "hold-desk-pricing": { stage: "pricing", tools: ["get_hold", "get_order"] },
+    },
+    agents: {
+      "hold-desk-agent": {
+        enabled: agentEnabled,
+        stage: null,
+        skills: ["hold-desk-credit", "hold-desk-pricing"],
+        toolGrants,
+      },
+    },
+  }));
+  const grants = createGrantEnforcer({ grantsFile: file });
+  const { erp, calls } = makeFakeErp();
+
+  writePolicy(true, ["get_hold", "get_customer_credit", "get_order"]);
+  assert.equal((await callTool(erp, grants, "get_customer_credit", { customerId: "C-1001" }, { role: "approver", agent: "hold-desk-credit" })).error, undefined);
+
+  writePolicy(false, ["get_hold", "get_customer_credit", "get_order"]);
+  const off = await callTool(erp, grants, "get_customer_credit", { customerId: "C-1001" }, { role: "approver", agent: "hold-desk-credit" });
+  assert.equal(off.error.data.reason, "agent_disabled");
+
+  writePolicy(true, ["get_hold", "get_order"]);
+  const narrowed = await callTool(erp, grants, "get_customer_credit", { customerId: "C-1001" }, { role: "approver", agent: "hold-desk-credit" });
+  assert.equal(narrowed.error.data.reason, "tool_not_granted_to_agent");
+  assert.equal((await callTool(erp, grants, "get_order", { orderId: "SO-5006" }, { role: "approver", agent: "hold-desk-pricing" })).error, undefined);
+  assert.equal(calls.length, 2);
+});
+
+test("kagent header (x-agent-name: hold-desk-agent) enforces toolGrants, missing identity, and disable", async (t) => {
+  const dir = makeTempRegistry(t);
+  const agentPath = path.join(dir, "agents", "hold-desk-agent", "agent.yaml");
+  writeFileSync(agentPath, [
+    "kind: Agent",
+    "name: hold-desk-agent",
+    "version: 0.1.0",
+    "enabled: true",
+    "modelRoute: default",
+    "skills:",
+    "  - { name: hold-desk-credit, version: \"0.x\" }",
+    "  - { name: hold-desk-pricing, version: \"0.x\" }",
+    "toolGrants:",
+    "  - get_hold",
+    "  - get_customer_credit",
+    "  - get_order",
+    "  - list_customer_invoices",
+    "  - add_hold_note",
+    "",
+  ].join("\n"));
+  // Include list_open_holds in the credit skill so the denial proves agent toolGrants narrows it.
+  writeFileSync(path.join(dir, "skills", "credit", "skill.yaml"), [
+    "kind: Skill",
+    "metadata:",
+    "  name: hold-desk-credit",
+    "spec:",
+    "  stage: credit",
+    "  tools: [list_open_holds, get_hold, get_customer_credit, get_order, add_hold_note]",
+    "",
+  ].join("\n"));
+
+  const grants = createGrantEnforcer({ registryDir: dir });
+  let erpCalls = 0;
+  const erp = erpClient("http://erp", async () => { erpCalls++; return { ok: true, json: async () => ({ id: "H-2001" }) }; });
+  const server = createServer(erp, createTelemetry({ env: {} }), grants);
+  await new Promise((r) => server.listen(0, r));
+  t.after(() => server.close());
+
+  const kagentCall = async (agentHeader, tool, args) => {
+    const headers = { "content-type": "application/json", "x-user-role": "approver" };
+    if (agentHeader !== null) headers["x-agent-name"] = agentHeader;
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/mcp`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: args } }),
+    });
+    return res.json();
+  };
+
+  assert.equal((await kagentCall("hold-desk-agent", "get_customer_credit", { customerId: "C-1001" })).error, undefined);
+  assert.equal((await kagentCall("hold-desk-agent", "get_order", { orderId: "SO-5006" })).error, undefined);
+  assert.equal(erpCalls, 2);
+
+  const narrowed = await kagentCall("hold-desk-agent", "list_open_holds", { stage: "credit" });
+  assert.equal(narrowed.error.code, -32003);
+  assert.equal(narrowed.error.data.reason, "tool_not_granted_to_agent");
+  assert.equal(erpCalls, 2);
+
+  // Omitting x-agent-name (what kagent sent before headersFrom) fails closed.
+  const noHeader = await kagentCall(null, "get_hold", { holdId: "H-2001" });
+  assert.equal(noHeader.error.code, -32003);
+  assert.equal(noHeader.error.data.reason, "missing_identity");
+  assert.equal(erpCalls, 2);
+
+  // Disabling hold-desk-agent denies kagent header immediately.
+  writeFileSync(agentPath, [
+    "kind: Agent",
+    "name: hold-desk-agent",
+    "enabled: false",
+    "skills:",
+    "  - { name: hold-desk-credit, version: \"0.x\" }",
+    "  - { name: hold-desk-pricing, version: \"0.x\" }",
+    "toolGrants: [get_hold, get_customer_credit, get_order, list_customer_invoices, add_hold_note]",
+    "",
+  ].join("\n"));
+  const disabled = await kagentCall("hold-desk-agent", "get_customer_credit", { customerId: "C-1001" });
+  assert.equal(disabled.error.code, -32003);
+  assert.equal(disabled.error.data.reason, "agent_disabled");
+  assert.equal(erpCalls, 2);
+});
+
+test("GRANTS_FILE hot-reloads on Kubernetes ConfigMap atomic symlink swap", async (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "mcp-cm-swap-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(path.join(dir, "v1"));
+  mkdirSync(path.join(dir, "v2"));
+
+  const makePolicy = (enabled) => JSON.stringify({
+    stages: { credit: { enabled: true }, pricing: { enabled: true } },
+    skills: {
+      "hold-desk-credit": { stage: "credit", tools: ["get_hold", "get_customer_credit"] },
+      "hold-desk-pricing": { stage: "pricing", tools: ["get_hold", "get_order"] },
+    },
+    agents: {
+      "hold-desk-agent": {
+        enabled,
+        stage: null,
+        skills: ["hold-desk-credit", "hold-desk-pricing"],
+        toolGrants: ["get_hold", "get_customer_credit", "get_order"],
+      },
+    },
+  });
+
+  writeFileSync(path.join(dir, "v1", "grants.json"), makePolicy(true));
+  writeFileSync(path.join(dir, "v2", "grants.json"), makePolicy(false));
+  symlinkSync("v1", path.join(dir, "..data"));
+  symlinkSync(path.join("..data", "grants.json"), path.join(dir, "grants.json"));
+
+  const grants = createGrantEnforcer({ grantsFile: path.join(dir, "grants.json") });
+  const { erp, calls } = makeFakeErp();
+
+  assert.equal((await callTool(erp, grants, "get_customer_credit", { customerId: "C-1001" }, { role: "approver", agent: "hold-desk-credit" })).error, undefined);
+  assert.equal(calls.length, 1);
+
+  // Atomically replace ..data symlink (same pattern kubelet uses for ConfigMap volumes without subPath).
+  symlinkSync("v2", path.join(dir, "..data_tmp"));
+  renameSync(path.join(dir, "..data_tmp"), path.join(dir, "..data"));
+
+  const denied = await callTool(erp, grants, "get_customer_credit", { customerId: "C-1001" }, { role: "approver", agent: "hold-desk-credit" });
+  assert.equal(denied.error.code, -32003);
+  assert.equal(denied.error.data.reason, "agent_disabled");
+  assert.equal(calls.length, 1);
 });
