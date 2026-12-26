@@ -7,7 +7,7 @@ const PROTOCOL = "2025-06-18";
 const rpcError = (id, code, message) => ({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
 
 // Stateless MCP over HTTP: one JSON-RPC message per POST. Returns a response object, or null for notifications.
-export async function handleRpc(msg, erp, ctx = {}, onFilter = () => {}) {
+export async function handleRpc(msg, erp, ctx = {}, onFilter = () => {}, opts = {}) {
   if (!msg || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") return rpcError(msg?.id, -32600, "invalid request");
   const { id, method, params = {} } = msg;
   if (id === undefined) return null; // notification
@@ -21,6 +21,32 @@ export async function handleRpc(msg, erp, ctx = {}, onFilter = () => {}) {
     case "tools/call": {
       const tool = tools.find((t) => t.name === params.name);
       if (!tool) return rpcError(id, -32602, `unknown tool: ${params.name}`);
+      if (opts.grants?.enabled) {
+        const decision = opts.grants.check(tool.name, ctx);
+        if (!decision.allowed) {
+          const event = {
+            at: new Date().toISOString(),
+            tool: tool.name,
+            agent: ctx.agent || null,
+            skill: ctx.skill || null,
+            role: ctx.role || null,
+            correlationId: ctx.correlationId || null,
+            reason: decision.reason,
+            detail: decision.detail || null,
+            source: decision.source || null,
+          };
+          if (opts.onGrantDenied) opts.onGrantDenied(event);
+          return {
+            jsonrpc: "2.0",
+            id: id ?? null,
+            error: {
+              code: -32003,
+              message: `tool grant denied (${decision.reason}): ${tool.name}`,
+              data: { code: "GRANT_DENIED", ...event },
+            },
+          };
+        }
+      }
       const args = params.arguments || {};
       const bad = validate(tool, args);
       if (bad) return { jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: bad }] } };
