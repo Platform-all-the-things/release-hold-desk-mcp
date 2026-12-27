@@ -1,6 +1,7 @@
 // Tool catalogue. The agent can read ERP data and add notes. There is deliberately no
 // release tool: releasing a hold is the backend's job after a person approves.
-const id = (description) => ({ type: "string", description, pattern: "^[A-Za-z0-9-]{1,32}$" });
+const ID_RE = /^[A-Za-z0-9-]{1,32}$/;
+const id = (description) => ({ type: "string", description, pattern: "^[A-Za-z0-9-]{1,32}$", _regex: ID_RE });
 
 export const tools = [
   { name: "list_open_holds", resource: "hold", description: "List open order holds, optionally for one stage.",
@@ -31,7 +32,7 @@ export function validate(tool, args) {
     const p = Object.hasOwn(s.properties, k) ? s.properties[k] : undefined;
     if (!p) return `unknown argument: ${k}`;
     if (typeof v !== "string") return `argument ${k} must be a string`;
-    if (p.pattern && !new RegExp(p.pattern).test(v)) return `argument ${k} has an invalid format`;
+    if (p._regex && !p._regex.test(v)) return `argument ${k} has an invalid format`;
     if (p.enum && !p.enum.includes(v)) return `argument ${k} must be one of ${p.enum.join(", ")}`;
     if (p.maxLength && v.length > p.maxLength) return `argument ${k} is too long`;
   }
