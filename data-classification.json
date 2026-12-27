@@ -2,7 +2,33 @@
   "schema_version": 1,
   "levels": ["public", "internal", "confidential", "restricted"],
   "roles": { "clerk": "internal", "approver": "confidential", "auditor": "restricted" },
-  "agents": { "hold-desk-credit": "confidential", "hold-desk-pricing": "confidential" },
+  "agents": {
+    "hold-desk-credit": "confidential",
+    "hold-desk-pricing": "confidential",
+    "hold-desk-agent": "confidential",
+    "collections-agent": {
+      "clearance": "confidential",
+      "fields": {
+        "customer": ["id", "name", "creditLimit", "openExposure", "riskTier", "paymentTerms", "overdueCount", "overdueAmount"],
+        "invoice": ["id", "customerId", "amount", "dueDate", "status"],
+        "hold": ["id", "orderId", "customerId", "stage", "reason", "status", "createdAt", "notes"],
+        "note": ["author", "text", "at"]
+      }
+    },
+    "quote-desk-agent": {
+      "clearance": "confidential",
+      "fields": {
+        "customer": ["id", "name", "riskTier"],
+        "order": ["id", "customerId", "total", "currency", "lines", "discountPct", "discountLimitPct"],
+        "hold": ["id", "orderId", "customerId", "stage", "reason", "status", "createdAt", "notes"],
+        "note": ["author", "text", "at"]
+      }
+    },
+    "o2c-orchestrator": {
+      "clearance": "public",
+      "fields": {}
+    }
+  },
   "resources": {
     "customer": {
       "id": "internal", "name": "internal", "paymentTerms": "internal", "region": "internal",
