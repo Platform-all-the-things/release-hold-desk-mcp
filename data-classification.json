@@ -38,12 +38,17 @@
     "invoice": { "id": "internal", "customerId": "internal", "dueDate": "internal", "status": "internal", "amount": "confidential" },
     "order": {
       "id": "internal", "customerId": "internal", "currency": "internal", "lines": "internal", "requestedShip": "internal",
-      "total": "confidential", "discountPct": "confidential", "discountLimitPct": "confidential"
+      "total": "confidential", "discountPct": "confidential", "discountLimitPct": "restricted"
+    },
+    "quote": {
+      "id": "internal", "customerId": "internal", "currency": "internal", "status": "internal", "createdAt": "internal", "lines": "internal",
+      "total": "confidential", "discountPct": "confidential", "discountLimitPct": "restricted"
     },
     "hold": {
       "id": "internal", "orderId": "internal", "customerId": "internal", "stage": "internal", "reason": "internal",
-      "status": "internal", "createdAt": "internal", "notes": ["note"]
+      "status": "internal", "createdAt": "internal", "notes": ["note"],
+      "releasedBy": "confidential", "releaseReason": "confidential", "releasedAt": "confidential"
     },
-    "note": { "author": "internal", "text": "internal", "at": "internal" }
+    "note": { "author": "confidential", "text": "confidential", "at": "confidential" }
   }
 }

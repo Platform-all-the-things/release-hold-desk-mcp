@@ -333,25 +333,31 @@ function loadFromRegistry(registryDir) {
   return { stages, skills, agents };
 }
 
+function strictEnabled(value, label) {
+  if (value === undefined) return true;
+  if (typeof value === "boolean") return value;
+  throw new Error(`${label}.enabled must be a boolean, got ${typeof value}`);
+}
+
 function loadFromJsonFile(grantsFile) {
   const raw = JSON.parse(readFileSync(grantsFile, "utf8"));
-  if (!raw || typeof raw !== "object") throw new Error("grants file must be a JSON object");
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("grants file must be a JSON object");
   const stages = new Map();
   for (const [k, v] of Object.entries(raw.stages || {})) {
-    stages.set(k, { enabled: v?.enabled !== false, skill: v?.skill || null });
+    stages.set(k, { enabled: strictEnabled(v?.enabled, `stages.${k}`), skill: v?.skill || null });
   }
   const skills = new Map();
   for (const [k, v] of Object.entries(raw.skills || {})) {
     skills.set(k, {
       stage: v?.stage || null,
-      enabled: v?.enabled !== false,
+      enabled: strictEnabled(v?.enabled, `skills.${k}`),
       tools: Array.isArray(v?.tools) ? v.tools.map(String) : [],
     });
   }
   const agents = new Map();
   for (const [k, v] of Object.entries(raw.agents || {})) {
     agents.set(k, {
-      enabled: v?.enabled !== false,
+      enabled: strictEnabled(v?.enabled, `agents.${k}`),
       stage: v?.stage || null,
       skills: Array.isArray(v?.skills) ? v.skills.map((s) => (typeof s === "string" ? s : String(s?.name || ""))).filter(Boolean) : [],
       toolGrants: Array.isArray(v?.toolGrants) ? v.toolGrants.map(String) : [],
@@ -360,11 +366,18 @@ function loadFromJsonFile(grantsFile) {
   return { stages, skills, agents };
 }
 
-export function createGrantEnforcer({ registryDir, grantsFile } = {}) {
+export function createGrantEnforcer({ registryDir, grantsFile, allowDisabled = false } = {}) {
   const regDir = registryDir ? String(registryDir).trim() : "";
   const filePath = grantsFile ? String(grantsFile).trim() : "";
   if (!regDir && !filePath) {
-    return { enabled: false, source: null, check: () => ({ allowed: true }) };
+    if (allowDisabled) {
+      return { enabled: false, source: null, check: () => ({ allowed: true }) };
+    }
+    return {
+      enabled: true,
+      source: "unconfigured",
+      check: () => ({ allowed: false, reason: "policy_not_configured", detail: "GRANTS_FILE or GRANT_REGISTRY_DIR must be set", source: "unconfigured" }),
+    };
   }
   const source = regDir ? `registry:${regDir}` : `file:${filePath}`;
   let cachedFingerprint = null;

@@ -20,18 +20,18 @@ export const tools = [
     run: (a, erp) => erp.get(`/v1/orders/${a.orderId}`) },
   { name: "add_hold_note", resource: "note", description: "Add a note to a hold (for example the agent's recommendation). Does not change the hold's status.",
     inputSchema: { type: "object", required: ["holdId", "text"], properties: { holdId: id("Hold id"), text: { type: "string", maxLength: 2000 } }, additionalProperties: false },
-    run: (a, erp) => erp.post(`/v1/holds/${a.holdId}/notes`, { author: "hold-desk-agent", text: a.text }) },
+    run: (a, erp, ctx) => erp.post(`/v1/holds/${a.holdId}/notes`, { author: ctx?.agent || "hold-desk-agent", text: a.text }) },
 ];
 
-const ID_RE = /^[A-Za-z0-9-]{1,32}$/;
 export function validate(tool, args) {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return "arguments must be an object";
   const s = tool.inputSchema;
-  for (const r of s.required || []) if (args[r] === undefined) return `missing argument: ${r}`;
+  for (const r of s.required || []) if (!Object.hasOwn(args, r) || args[r] === undefined) return `missing argument: ${r}`;
   for (const [k, v] of Object.entries(args)) {
-    const p = s.properties[k];
+    const p = Object.hasOwn(s.properties, k) ? s.properties[k] : undefined;
     if (!p) return `unknown argument: ${k}`;
     if (typeof v !== "string") return `argument ${k} must be a string`;
-    if (p.pattern && !ID_RE.test(v)) return `argument ${k} has an invalid format`;
+    if (p.pattern && !new RegExp(p.pattern).test(v)) return `argument ${k} has an invalid format`;
     if (p.enum && !p.enum.includes(v)) return `argument ${k} must be one of ${p.enum.join(", ")}`;
     if (p.maxLength && v.length > p.maxLength) return `argument ${k} is too long`;
   }

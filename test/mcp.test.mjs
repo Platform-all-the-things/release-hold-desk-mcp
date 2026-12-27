@@ -28,8 +28,10 @@ test("rejects path-injection ids and unknown args", async () => {
   assert.equal((await rpc("tools/call", { name: "get_hold", arguments: { holdId: "../admin/reset" } })).result.isError, true);
   assert.equal((await rpc("tools/call", { name: "get_hold", arguments: { holdId: "H-1", extra: "x" } })).result.isError, true);
 });
-test("add_hold_note posts as the agent author", async () => {
-  await rpc("tools/call", { name: "add_hold_note", arguments: { holdId: "H-2001", text: "recommend release" } });
+test("add_hold_note requires clearance and posts as the caller agent", async () => {
+  const denied = await handleRpc({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "add_hold_note", arguments: { holdId: "H-2001", text: "recommend release" } } }, erp, {});
+  assert.equal(denied.error.code, -32003);
+  await handleRpc({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "add_hold_note", arguments: { holdId: "H-2001", text: "recommend release" } } }, erp, { role: "approver", agent: "hold-desk-agent" });
   assert.deepEqual(calls.at(-1), ["POST", "/v1/holds/H-2001/notes", { author: "hold-desk-agent", text: "recommend release" }]);
 });
 test("notifications get no response; unknown methods error", async () => {

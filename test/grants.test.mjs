@@ -92,10 +92,14 @@ function makeFakeErp() {
 const callTool = (erp, grants, name, args, ctx, onGrantDenied) =>
   handleRpc({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, erp, ctx, () => {}, { grants, onGrantDenied });
 
-test("grant enforcer is disabled by default when no source is configured", () => {
+test("grant enforcer fails closed by default when no source is configured", () => {
   const g = createGrantEnforcer({});
-  assert.equal(g.enabled, false);
-  assert.deepEqual(g.check("get_customer_credit", {}), { allowed: true });
+  assert.equal(g.enabled, true);
+  assert.equal(g.check("get_customer_credit", {}).allowed, false);
+  assert.equal(g.check("get_customer_credit", {}).reason, "policy_not_configured");
+  const off = createGrantEnforcer({ allowDisabled: true });
+  assert.equal(off.enabled, false);
+  assert.deepEqual(off.check("get_customer_credit", {}), { allowed: true });
 });
 
 test("skill-based enforcement allows granted tools and denies ungranted tools without hitting ERP", async (t) => {
@@ -170,7 +174,8 @@ test("kill switch: disabling a stage in stages.yaml denies that stage while othe
   const denied = await callTool(erp, grants, "get_hold", { holdId: "H-2001" }, { role: "approver", agent: "hold-desk-credit" });
   assert.equal(denied.error.code, -32003);
   assert.equal(denied.error.data.reason, "stage_disabled");
-  assert.equal(denied.error.data.detail, "credit");
+  assert.equal(denied.error.data.source, undefined);
+  assert.equal(denied.error.data.detail, undefined);
   assert.equal(calls.length, 0);
 
   const pricingOk = await callTool(erp, grants, "get_order", { orderId: "SO-5006" }, { role: "approver", agent: "hold-desk-pricing" });
@@ -400,7 +405,8 @@ test("real backend headers (x-agent-name: hold-desk-<stage>) enforce agent.yaml 
   const creditOff = await backendCall("credit", "get_hold", { holdId: "H-2001" });
   assert.equal(creditOff.error.code, -32003);
   assert.equal(creditOff.error.data.reason, "agent_disabled");
-  assert.equal(creditOff.error.data.detail, "hold-desk-agent");
+  assert.equal(creditOff.error.data.detail, undefined);
+  assert.equal(creditOff.error.data.source, undefined);
   const pricingOff = await backendCall("pricing", "get_order", { orderId: "SO-5006" });
   assert.equal(pricingOff.error.code, -32003);
   assert.equal(pricingOff.error.data.reason, "agent_disabled");
@@ -698,12 +704,13 @@ test("named agents (collections-agent, quote-desk-agent, o2c-orchestrator) are g
   writeCollectionsAgent(false);
   const collOff = await callTool(erp, grants, "get_customer_credit", { customerId: "C-1001" }, { role: "approver", agent: "collections-agent" });
   assert.equal(collOff.error.data.reason, "agent_disabled");
-  assert.equal(collOff.error.data.detail, "collections-agent");
+  assert.equal(collOff.error.data.detail, undefined);
+  assert.equal(collOff.error.data.source, undefined);
 
   // quote-desk-agent: own identity, least-privilege customer fields (no creditLimit/region), denied list_customer_invoices.
   const quoteCredit = await callTool(erp, grants, "get_customer_credit", { customerId: "C-1001" }, { role: "approver", agent: "quote-desk-agent" });
   assert.equal(quoteCredit.error, undefined);
-  assert.deepEqual(quoteCredit.result.structuredContent, { id: "C-1001", name: "Northwind", riskTier: "B" });
+  assert.deepEqual(quoteCredit.result.structuredContent, { id: "C-1001", name: "<untrusted_data>Northwind</untrusted_data>", riskTier: "B" });
   const quoteOrder = await callTool(erp, grants, "get_order", { orderId: "SO-5007" }, { role: "approver", agent: "quote-desk-agent" });
   assert.equal(quoteOrder.error, undefined);
   assert.equal(quoteOrder.result.structuredContent.discountPct, 13);
@@ -717,7 +724,7 @@ test("named agents (collections-agent, quote-desk-agent, o2c-orchestrator) are g
   writeQuoteAgent(false);
   const quoteOff = await callTool(erp, grants, "get_order", { orderId: "SO-5007" }, { role: "approver", agent: "quote-desk-agent" });
   assert.equal(quoteOff.error.data.reason, "agent_disabled");
-  assert.equal(quoteOff.error.data.detail, "quote-desk-agent");
+  assert.equal(quoteOff.error.data.detail, undefined);
   assert.equal((await callTool(erp, grants, "get_order", { orderId: "SO-5007" }, { role: "approver", agent: "hold-desk-agent" })).error, undefined);
 
   // Re-enable quote-desk-agent, disable quote skill -> skill_disabled for quote-desk-agent while hold-desk-agent still works.
@@ -725,7 +732,7 @@ test("named agents (collections-agent, quote-desk-agent, o2c-orchestrator) are g
   writeQuoteSkill(false);
   const quoteSkillOff = await callTool(erp, grants, "get_order", { orderId: "SO-5007" }, { role: "approver", agent: "quote-desk-agent" });
   assert.equal(quoteSkillOff.error.data.reason, "skill_disabled");
-  assert.equal(quoteSkillOff.error.data.detail, "quote-desk-pricing");
+  assert.equal(quoteSkillOff.error.data.detail, undefined);
   assert.equal((await callTool(erp, grants, "get_order", { orderId: "SO-5007" }, { role: "approver", agent: "hold-desk-agent" })).error, undefined);
 
   // o2c-orchestrator has zero tools -> denied with zero ERP calls.
@@ -733,7 +740,7 @@ test("named agents (collections-agent, quote-desk-agent, o2c-orchestrator) are g
   for (const tool of ["get_hold", "get_order"]) {
     const orchRes = await callTool(erp, grants, tool, { holdId: "H-2001", orderId: "SO-5007" }, { role: "approver", agent: "o2c-orchestrator" });
     assert.equal(orchRes.error.data.reason, "tool_not_granted_to_agent");
-    assert.equal(orchRes.error.data.detail, "o2c-orchestrator");
+    assert.equal(orchRes.error.data.detail, undefined);
   }
   assert.equal(erpCalls, callsBeforeOrch);
 });

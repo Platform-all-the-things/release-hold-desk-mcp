@@ -38,15 +38,18 @@ test("unlabelled field is dropped and reported, not passed through", () => {
   assert.deepEqual(r.report.unclassified, ["customer.taxId"]);
 });
 test("nested notes are filtered by their own labels", () => {
-  const r = filter(policy, "hold", { ...hold, notes: [{ author: "a", text: "t", ssn: "x" }] }, { role: "clerk", agent: "hold-desk-credit" });
-  assert.deepEqual(r.value.notes, [{ author: "a", text: "t" }]);
-  assert.deepEqual(r.report.unclassified, ["note.ssn"]);
+  const clerk = filter(policy, "hold", { ...hold, notes: [{ author: "a", text: "t", ssn: "x" }] }, { role: "clerk", agent: "hold-desk-credit" });
+  assert.deepEqual(clerk.value.notes, [{}]);
+  assert.deepEqual(clerk.report.unclassified, ["note.ssn"]);
+  const approver = filter(policy, "hold", { ...hold, notes: [{ author: "a", text: "t", ssn: "x" }] }, { role: "approver", agent: "hold-desk-credit" });
+  assert.deepEqual(approver.value.notes, [{ author: "a", text: "t" }]);
+  assert.deepEqual(approver.report.unclassified, ["note.ssn"]);
 });
 test("end to end over MCP: clerk gets no limit, approver does, no headers gets nothing", async () => {
   const erp = { get: async () => customer, post: async () => ({}) };
   const call = (ctx) => handleRpc({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_customer_credit", arguments: { customerId: "C-1002" } } }, erp, ctx);
   const clerk = (await call({ role: "clerk", agent: "hold-desk-credit" })).result.structuredContent;
-  assert.equal(clerk.creditLimit, undefined); assert.equal(clerk.name, "Contoso Marine Supply");
+  assert.equal(clerk.creditLimit, undefined); assert.equal(clerk.name, "<untrusted_data>Contoso Marine Supply</untrusted_data>");
   assert.equal((await call({ role: "approver", agent: "hold-desk-credit" })).result.structuredContent.creditLimit, 120000);
   assert.deepEqual((await call({})).result.structuredContent, {});
 });
@@ -98,8 +101,9 @@ test("quote-desk-agent gets only riskTier from customer and pricing fields from 
   assert.deepEqual(Object.keys(clerkCustomer.value).sort(), ["id", "name"]);
 
   const approverOrder = filter(policy, "order", order, { role: "approver", agent: "quote-desk-agent" });
-  assert.deepEqual(Object.keys(approverOrder.value).sort(), ["currency", "customerId", "discountLimitPct", "discountPct", "id", "lines", "total"]);
+  assert.deepEqual(Object.keys(approverOrder.value).sort(), ["currency", "customerId", "discountPct", "id", "lines", "total"]);
   assert.ok(approverOrder.report.dropped.includes("order.requestedShip"));
+  assert.ok(approverOrder.report.dropped.includes("order.discountLimitPct"));
 
   const clerkOrder = filter(policy, "order", order, { role: "clerk", agent: "quote-desk-agent" });
   assert.equal(clerkOrder.value.discountPct, undefined);
