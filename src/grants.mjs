@@ -156,6 +156,7 @@ export function parseSkillYaml(text) {
   let sectionIndent = -1;
   let name = null;
   let stage = null;
+  let enabled = true;
   let tools = [];
   let inTools = false;
   let toolsIndent = -1;
@@ -193,6 +194,8 @@ export function parseSkillYaml(text) {
       if (!kv) continue;
       if (kv[0] === "stage") {
         stage = unquote(kv[1]);
+      } else if (kv[0] === "enabled") {
+        enabled = parseBool(kv[1], true);
       } else if (kv[0] === "tools") {
         const flow = parseFlowList(kv[1]);
         if (flow !== null) {
@@ -207,7 +210,7 @@ export function parseSkillYaml(text) {
     }
   }
   if (!name) throw new Error("skill.yaml missing metadata.name");
-  return { name, stage, tools };
+  return { name, stage, enabled, tools };
 }
 
 export function parseAgentYaml(text) {
@@ -314,7 +317,7 @@ function loadFromRegistry(registryDir) {
       const p = path.join(skillsDir, entry.name, "skill.yaml");
       if (!existsSync(p)) continue;
       const sk = parseSkillYaml(readFileSync(p, "utf8"));
-      skills.set(sk.name, { stage: sk.stage, tools: sk.tools });
+      skills.set(sk.name, { stage: sk.stage, enabled: sk.enabled, tools: sk.tools });
     }
   }
   const agentsDir = path.join(registryDir, "agents");
@@ -339,7 +342,11 @@ function loadFromJsonFile(grantsFile) {
   }
   const skills = new Map();
   for (const [k, v] of Object.entries(raw.skills || {})) {
-    skills.set(k, { stage: v?.stage || null, tools: Array.isArray(v?.tools) ? v.tools.map(String) : [] });
+    skills.set(k, {
+      stage: v?.stage || null,
+      enabled: v?.enabled !== false,
+      tools: Array.isArray(v?.tools) ? v.tools.map(String) : [],
+    });
   }
   const agents = new Map();
   for (const [k, v] of Object.entries(raw.agents || {})) {
@@ -408,6 +415,9 @@ export function createGrantEnforcer({ registryDir, grantsFile } = {}) {
 
     if (policy.skills.has(agent)) {
       const sk = policy.skills.get(agent);
+      if (sk.enabled === false) {
+        return { allowed: false, reason: "skill_disabled", detail: agent, source };
+      }
       if (sk.stage && policy.stages.has(sk.stage) && policy.stages.get(sk.stage).enabled === false) {
         return { allowed: false, reason: "stage_disabled", detail: sk.stage, source };
       }
@@ -464,6 +474,9 @@ export function createGrantEnforcer({ registryDir, grantsFile } = {}) {
         }
         const sk = policy.skills.get(skill);
         if (!sk) return { allowed: false, reason: "unknown_skill", detail: skill, source };
+        if (sk.enabled === false) {
+          return { allowed: false, reason: "skill_disabled", detail: skill, source };
+        }
         if (sk.stage && policy.stages.has(sk.stage) && policy.stages.get(sk.stage).enabled === false) {
           return { allowed: false, reason: "stage_disabled", detail: sk.stage, source };
         }
@@ -472,15 +485,21 @@ export function createGrantEnforcer({ registryDir, grantsFile } = {}) {
         }
         return { allowed: true, source };
       }
+      let disabledSkill = null;
       let disabledStage = null;
       for (const skillName of ag.skills) {
         const sk = policy.skills.get(skillName);
         if (!sk) continue;
+        const skillOff = sk.enabled === false;
         const stageOff = sk.stage && policy.stages.has(sk.stage) && policy.stages.get(sk.stage).enabled === false;
         if (sk.tools.includes(toolName)) {
+          if (skillOff) { disabledSkill = skillName; continue; }
           if (stageOff) { disabledStage = sk.stage; continue; }
           return { allowed: true, source };
         }
+      }
+      if (disabledSkill) {
+        return { allowed: false, reason: "skill_disabled", detail: disabledSkill, source };
       }
       if (disabledStage) {
         return { allowed: false, reason: "stage_disabled", detail: disabledStage, source };

@@ -598,3 +598,143 @@ test("GRANTS_FILE hot-reloads on Kubernetes ConfigMap atomic symlink swap", asyn
   assert.equal(denied.error.data.reason, "agent_disabled");
   assert.equal(calls.length, 1);
 });
+
+test("named agents (collections-agent, quote-desk-agent, o2c-orchestrator) are governed independently and respect skill enabled: false", async (t) => {
+  const dir = makeTempRegistry(t);
+  mkdirSync(path.join(dir, "skills", "collections"), { recursive: true });
+  mkdirSync(path.join(dir, "skills", "quote"), { recursive: true });
+  mkdirSync(path.join(dir, "agents", "collections-agent"), { recursive: true });
+  mkdirSync(path.join(dir, "agents", "quote-desk-agent"), { recursive: true });
+  mkdirSync(path.join(dir, "agents", "o2c-orchestrator"), { recursive: true });
+
+  writeFileSync(path.join(dir, "skills", "collections", "skill.yaml"), [
+    "kind: Skill",
+    "metadata:",
+    "  name: collections-dunning",
+    "spec:",
+    "  stage: collections",
+    "  tools: [list_open_holds, get_hold, get_customer_credit, list_customer_invoices, add_hold_note]",
+    "",
+  ].join("\n"));
+
+  const quoteSkillPath = path.join(dir, "skills", "quote", "skill.yaml");
+  const writeQuoteSkill = (enabled) => writeFileSync(quoteSkillPath, [
+    "kind: Skill",
+    "metadata:",
+    "  name: quote-desk-pricing",
+    "spec:",
+    "  stage: quote",
+    `  enabled: ${enabled}`,
+    "  tools: [get_customer_credit, get_order, get_hold, add_hold_note]",
+    "",
+  ].join("\n"));
+  writeQuoteSkill(true);
+
+  const collectionsAgentPath = path.join(dir, "agents", "collections-agent", "agent.yaml");
+  const writeCollectionsAgent = (enabled) => writeFileSync(collectionsAgentPath, [
+    "kind: Agent",
+    "name: collections-agent",
+    `enabled: ${enabled}`,
+    "skills:",
+    "  - { name: collections-dunning, version: \"0.x\" }",
+    "toolGrants: [get_hold, get_customer_credit, list_customer_invoices, add_hold_note]",
+    "",
+  ].join("\n"));
+  writeCollectionsAgent(true);
+
+  const quoteAgentPath = path.join(dir, "agents", "quote-desk-agent", "agent.yaml");
+  const writeQuoteAgent = (enabled) => writeFileSync(quoteAgentPath, [
+    "kind: Agent",
+    "name: quote-desk-agent",
+    `enabled: ${enabled}`,
+    "skills:",
+    "  - { name: quote-desk-pricing, version: \"0.x\" }",
+    "toolGrants: [get_customer_credit, get_order, get_hold, add_hold_note]",
+    "",
+  ].join("\n"));
+  writeQuoteAgent(true);
+
+  writeFileSync(path.join(dir, "agents", "o2c-orchestrator", "agent.yaml"), [
+    "kind: Agent",
+    "name: o2c-orchestrator",
+    "enabled: true",
+    "skills: []",
+    "toolGrants: []",
+    "handoffTo: [hold-desk-agent]",
+    "",
+  ].join("\n"));
+
+  const grants = createGrantEnforcer({ registryDir: dir });
+  let erpCalls = 0;
+  const erp = {
+    get: async (p) => {
+      erpCalls++;
+      if (p.startsWith("/v1/customers/") && p.endsWith("/invoices")) {
+        return { items: [{ id: "INV-1", customerId: "C-1001", amount: 500, dueDate: "2026-12-01", status: "overdue" }] };
+      }
+      if (p.startsWith("/v1/customers/")) {
+        return { id: "C-1001", name: "Northwind", creditLimit: 250000, openExposure: 100000, riskTier: "B", paymentTerms: "NET30", region: "EMEA" };
+      }
+      if (p.startsWith("/v1/orders/")) {
+        return { id: "SO-5007", customerId: "C-1001", total: 22000, currency: "USD", lines: 3, requestedShip: "2026-12-30", discountPct: 13, discountLimitPct: 10 };
+      }
+      return { id: "H-2001", orderId: "SO-5001", customerId: "C-1001", stage: "credit", status: "open", notes: [] };
+    },
+    post: async () => ({ ok: true }),
+  };
+
+  // collections-agent: own identity, least-privilege fields, denied get_order.
+  const collCredit = await callTool(erp, grants, "get_customer_credit", { customerId: "C-1001" }, { role: "approver", agent: "collections-agent" });
+  assert.equal(collCredit.error, undefined);
+  assert.equal(collCredit.result.structuredContent.creditLimit, 250000);
+  assert.equal(collCredit.result.structuredContent.region, undefined);
+  const collInv = await callTool(erp, grants, "list_customer_invoices", { customerId: "C-1001" }, { role: "approver", agent: "collections-agent" });
+  assert.equal(collInv.error, undefined);
+  assert.equal(collInv.result.structuredContent.items[0].amount, 500);
+  const collOrder = await callTool(erp, grants, "get_order", { orderId: "SO-5007" }, { role: "approver", agent: "collections-agent" });
+  assert.equal(collOrder.error.data.reason, "tool_not_granted_to_agent");
+
+  // Disable collections-agent only -> collections denied, quote-desk and hold-desk continue working.
+  writeCollectionsAgent(false);
+  const collOff = await callTool(erp, grants, "get_customer_credit", { customerId: "C-1001" }, { role: "approver", agent: "collections-agent" });
+  assert.equal(collOff.error.data.reason, "agent_disabled");
+  assert.equal(collOff.error.data.detail, "collections-agent");
+
+  // quote-desk-agent: own identity, least-privilege customer fields (no creditLimit/region), denied list_customer_invoices.
+  const quoteCredit = await callTool(erp, grants, "get_customer_credit", { customerId: "C-1001" }, { role: "approver", agent: "quote-desk-agent" });
+  assert.equal(quoteCredit.error, undefined);
+  assert.deepEqual(quoteCredit.result.structuredContent, { id: "C-1001", name: "Northwind", riskTier: "B" });
+  const quoteOrder = await callTool(erp, grants, "get_order", { orderId: "SO-5007" }, { role: "approver", agent: "quote-desk-agent" });
+  assert.equal(quoteOrder.error, undefined);
+  assert.equal(quoteOrder.result.structuredContent.discountPct, 13);
+  assert.equal(quoteOrder.result.structuredContent.requestedShip, undefined);
+  const quoteInv = await callTool(erp, grants, "list_customer_invoices", { customerId: "C-1001" }, { role: "approver", agent: "quote-desk-agent" });
+  assert.equal(quoteInv.error.data.reason, "tool_not_granted_to_agent");
+  const holdOk = await callTool(erp, grants, "get_customer_credit", { customerId: "C-1001" }, { role: "approver", agent: "hold-desk-agent" });
+  assert.equal(holdOk.error, undefined);
+
+  // Disable quote-desk-agent only -> quote denied, hold-desk still works.
+  writeQuoteAgent(false);
+  const quoteOff = await callTool(erp, grants, "get_order", { orderId: "SO-5007" }, { role: "approver", agent: "quote-desk-agent" });
+  assert.equal(quoteOff.error.data.reason, "agent_disabled");
+  assert.equal(quoteOff.error.data.detail, "quote-desk-agent");
+  assert.equal((await callTool(erp, grants, "get_order", { orderId: "SO-5007" }, { role: "approver", agent: "hold-desk-agent" })).error, undefined);
+
+  // Re-enable quote-desk-agent, disable quote skill -> skill_disabled for quote-desk-agent while hold-desk-agent still works.
+  writeQuoteAgent(true);
+  writeQuoteSkill(false);
+  const quoteSkillOff = await callTool(erp, grants, "get_order", { orderId: "SO-5007" }, { role: "approver", agent: "quote-desk-agent" });
+  assert.equal(quoteSkillOff.error.data.reason, "skill_disabled");
+  assert.equal(quoteSkillOff.error.data.detail, "quote-desk-pricing");
+  assert.equal((await callTool(erp, grants, "get_order", { orderId: "SO-5007" }, { role: "approver", agent: "hold-desk-agent" })).error, undefined);
+
+  // o2c-orchestrator has zero tools -> denied with zero ERP calls.
+  const callsBeforeOrch = erpCalls;
+  for (const tool of ["get_hold", "get_order"]) {
+    const orchRes = await callTool(erp, grants, tool, { holdId: "H-2001", orderId: "SO-5007" }, { role: "approver", agent: "o2c-orchestrator" });
+    assert.equal(orchRes.error.data.reason, "tool_not_granted_to_agent");
+    assert.equal(orchRes.error.data.detail, "o2c-orchestrator");
+  }
+  assert.equal(erpCalls, callsBeforeOrch);
+});
+

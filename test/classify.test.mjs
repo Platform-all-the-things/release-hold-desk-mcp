@@ -62,3 +62,73 @@ test("the filter callback reports what was dropped", async () => {
   await handleRpc({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_customer_credit", arguments: { customerId: "C-1002" } } }, erp, { role: "clerk", agent: "hold-desk-credit" }, (e) => seen.push(e));
   assert.ok(seen[0].dropped.includes("customer.creditLimit"));
 });
+
+test("collections-agent gets only credit, invoice, hold, and note fields (drops region and order)", () => {
+  const approverCustomer = filter(policy, "customer", customer, { role: "approver", agent: "collections-agent" });
+  assert.deepEqual(
+    Object.keys(approverCustomer.value).sort(),
+    ["creditLimit", "id", "name", "openExposure", "overdueAmount", "overdueCount", "paymentTerms", "riskTier"],
+  );
+  assert.ok(approverCustomer.report.dropped.includes("customer.region"));
+
+  const clerkCustomer = filter(policy, "customer", customer, { role: "clerk", agent: "collections-agent" });
+  assert.equal(clerkCustomer.value.creditLimit, undefined);
+  assert.equal(clerkCustomer.value.name, "Contoso Marine Supply");
+
+  const approverInvoice = filter(policy, "invoice", invoice, { role: "approver", agent: "collections-agent" });
+  assert.equal(approverInvoice.value.amount, 56000);
+  const clerkInvoice = filter(policy, "invoice", invoice, { role: "clerk", agent: "collections-agent" });
+  assert.equal(clerkInvoice.value.amount, undefined);
+
+  const approverOrder = filter(policy, "order", order, { role: "approver", agent: "collections-agent" });
+  assert.deepEqual(approverOrder.value, {});
+
+  const approverHold = filter(policy, "hold", hold, { role: "approver", agent: "collections-agent" });
+  assert.deepEqual(approverHold.value.notes, hold.notes);
+});
+
+test("quote-desk-agent gets only riskTier from customer and pricing fields from order (drops invoices and credit exposure)", () => {
+  const approverCustomer = filter(policy, "customer", customer, { role: "approver", agent: "quote-desk-agent" });
+  assert.deepEqual(Object.keys(approverCustomer.value).sort(), ["id", "name", "riskTier"]);
+  for (const field of ["customer.creditLimit", "customer.openExposure", "customer.overdueCount", "customer.overdueAmount", "customer.paymentTerms", "customer.region"]) {
+    assert.ok(approverCustomer.report.dropped.includes(field), `expected ${field} to be dropped`);
+  }
+
+  const clerkCustomer = filter(policy, "customer", customer, { role: "clerk", agent: "quote-desk-agent" });
+  assert.deepEqual(Object.keys(clerkCustomer.value).sort(), ["id", "name"]);
+
+  const approverOrder = filter(policy, "order", order, { role: "approver", agent: "quote-desk-agent" });
+  assert.deepEqual(Object.keys(approverOrder.value).sort(), ["currency", "customerId", "discountLimitPct", "discountPct", "id", "lines", "total"]);
+  assert.ok(approverOrder.report.dropped.includes("order.requestedShip"));
+
+  const clerkOrder = filter(policy, "order", order, { role: "clerk", agent: "quote-desk-agent" });
+  assert.equal(clerkOrder.value.discountPct, undefined);
+  assert.equal(clerkOrder.value.total, undefined);
+
+  const approverInvoice = filter(policy, "invoice", invoice, { role: "approver", agent: "quote-desk-agent" });
+  assert.deepEqual(approverInvoice.value, {});
+});
+
+test("hold-desk-agent sees credit and pricing confidential fields for approver but not clerk", () => {
+  assert.equal(filter(policy, "customer", customer, { role: "approver", agent: "hold-desk-agent" }).value.creditLimit, 120000);
+  assert.equal(filter(policy, "order", order, { role: "approver", agent: "hold-desk-agent" }).value.discountPct, 13);
+  assert.equal(filter(policy, "customer", customer, { role: "clerk", agent: "hold-desk-agent" }).value.creditLimit, undefined);
+  assert.equal(filter(policy, "order", order, { role: "clerk", agent: "hold-desk-agent" }).value.discountPct, undefined);
+});
+
+test("o2c-orchestrator sees zero fields across all resources", () => {
+  for (const role of ["approver", "auditor"]) {
+    for (const [res, sample] of Object.entries({ ...fixtures, note: hold.notes[0] })) {
+      assert.deepEqual(filter(policy, res, sample, { role, agent: "o2c-orchestrator" }).value, {}, `${role} ${res}`);
+    }
+  }
+});
+
+test("unclassified fields remain reported for agents with field allowlists", () => {
+  for (const agent of ["collections-agent", "quote-desk-agent"]) {
+    const r = filter(policy, "customer", { ...customer, taxId: "99-999" }, { role: "approver", agent });
+    assert.equal(r.value.taxId, undefined);
+    assert.deepEqual(r.report.unclassified, ["customer.taxId"], agent);
+  }
+});
+
