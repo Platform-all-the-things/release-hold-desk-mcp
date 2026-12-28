@@ -5,3 +5,4 @@ scripts
 .github
 dist
 *.md
+.git
